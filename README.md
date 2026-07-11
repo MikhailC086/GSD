@@ -1,2 +1,0 @@
-# GSD
-Get Shit Done
