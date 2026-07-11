@@ -1,0 +1,1240 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+<meta name="apple-mobile-web-app-capable" content="yes" />
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+<title>GSD</title>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/react/18.2.0/umd/react.production.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/react-dom/18.2.0/umd/react-dom.production.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/babel-standalone/7.23.5/babel.min.js"></script>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; }
+  .flex { display: flex; }
+  .flex-col { flex-direction: column; }
+  .flex-wrap { flex-wrap: wrap; }
+  .items-center { align-items: center; }
+  .justify-between { justify-content: space-between; }
+  .flex-1 { flex: 1 1 0%; }
+  .gap-1 { gap: 4px; }
+  .gap-2 { gap: 8px; }
+  .gap-3 { gap: 12px; }
+  .gap-4 { gap: 16px; }
+  .gap-5 { gap: 20px; }
+  .mt-1 { margin-top: 4px; }
+  .mt-2 { margin-top: 8px; }
+  .mt-3 { margin-top: 12px; }
+  .mt-4 { margin-top: 16px; }
+  .mt-5 { margin-top: 20px; }
+  .mt-6 { margin-top: 24px; }
+  .mb-2 { margin-bottom: 8px; }
+  .ml-7 { margin-left: 28px; }
+  .px-5 { padding-left: 20px; padding-right: 20px; }
+  .py-4 { padding-top: 16px; padding-bottom: 16px; }
+  .py-6 { padding-top: 24px; padding-bottom: 24px; }
+  .max-w-2xl { max-width: 672px; }
+  .mx-auto { margin-left: auto; margin-right: auto; }
+</style>
+</head>
+<body>
+<div id="root"></div>
+<script type="text/babel">
+const { useState, useEffect, useRef, useCallback } = React;
+
+// ---- lightweight icon stand-ins (no external icon library needed offline) ----
+function makeIcon(glyph) {
+  return function Icon({ size = 16, color = "currentColor", style = {}, className = "", strokeWidth, fill, ...rest }) {
+    return (
+      <span
+        className={className}
+        style={{
+          fontSize: size,
+          color,
+          lineHeight: 1,
+          display: "inline-flex",
+          alignItems: "center",
+          justifyContent: "center",
+          width: size,
+          height: size,
+          ...style,
+        }}
+        {...rest}
+      >
+        {glyph}
+      </span>
+    );
+  };
+}
+const Play = makeIcon("▶");
+const Pause = makeIcon("⏸");
+const RotateCcw = makeIcon("↺");
+const Plus = makeIcon("+");
+const Check = makeIcon("✓");
+const Trash2 = makeIcon("🗑");
+const ChevronDown = makeIcon("▾");
+const ChevronRight = makeIcon("▸");
+const X = makeIcon("✕");
+const LifeBuoy = makeIcon("🛟");
+const ArrowRight = makeIcon("→");
+const StickyNote = makeIcon("📌");
+const Zap = makeIcon("⚡");
+const Pencil = makeIcon("✎");
+const ClipboardList = makeIcon("📋");
+const Clock = makeIcon("🕐");
+
+// ---- storage polyfill: same interface as Claude's artifact window.storage, backed by localStorage ----
+window.storage = {
+  get: async (key) => {
+    const v = localStorage.getItem("gsd_" + key);
+    if (v === null) throw new Error("not found");
+    return { key, value: v, shared: false };
+  },
+  set: async (key, value) => {
+    localStorage.setItem("gsd_" + key, value);
+    return { key, value, shared: false };
+  },
+  delete: async (key) => {
+    localStorage.removeItem("gsd_" + key);
+    return { key, deleted: true, shared: false };
+  },
+  list: async (prefix = "") => {
+    const keys = Object.keys(localStorage)
+      .filter((k) => k.startsWith("gsd_" + prefix))
+      .map((k) => k.slice(4));
+    return { keys, shared: false };
+  },
+};
+
+// ---- palette: Arcade CRT — dark terminal, neon accents ----
+const C = {
+  bg: "#10121A",
+  panel: "#181B26",
+  panelAlt: "#1F2330",
+  ink: "#E7FFF0",
+  dim: "#6C7280",
+  cyan: "#4DFFEA",
+  magenta: "#FF3DBE",
+  amber: "#FFD23D",
+  dark: "#10121A",
+  line: "#2A2E3D",
+};
+
+const PRESETS = [
+  { label: "Quick", minutes: 10 },
+  { label: "Focus", minutes: 25 },
+  { label: "Deep", minutes: 45 },
+];
+
+const INTERRUPT_REASONS = ["Family", "Kid needs me", "Errand", "Random thought", "Other"];
+const CELEBRATIONS = ["NICE ONE", "BOOM. DONE.", "THAT'S THE WAY", "CRUSHED IT", "GSD!"];
+
+function uid() {
+  return Math.random().toString(36).slice(2, 10);
+}
+function fmtClock(d) {
+  return d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+}
+function fmtMMSS(totalSeconds) {
+  const s = Math.max(0, Math.round(totalSeconds));
+  const m = Math.floor(s / 60);
+  const r = s % 60;
+  return `${m}:${r.toString().padStart(2, "0")}`;
+}
+
+function glowCard(accent, extra = {}) {
+  return {
+    background: C.panel,
+    border: `1.5px solid ${accent}`,
+    borderRadius: 10,
+    boxShadow: `0 0 18px ${accent}33, inset 0 0 24px rgba(0,0,0,0.35)`,
+    ...extra,
+  };
+}
+
+function Logo() {
+  return (
+    <div className="flex items-center gap-2">
+      <span
+        className="pixel"
+        style={{ fontSize: 15, color: C.cyan, textShadow: `0 0 8px ${C.cyan}99` }}
+      >
+        GSD
+      </span>
+      <span
+        style={{
+          fontFamily: "'IBM Plex Mono', monospace",
+          fontSize: 10,
+          color: C.magenta,
+          border: `1px solid ${C.magenta}`,
+          borderRadius: 4,
+          padding: "2px 7px",
+          fontWeight: 700,
+          letterSpacing: "0.04em",
+        }}
+      >
+        GET SHIT DONE
+      </span>
+    </div>
+  );
+}
+
+function Confetti({ burstKey }) {
+  if (!burstKey) return null;
+  const bits = ["▲", "●", "◆", "★", "✦"];
+  const pieces = Array.from({ length: 10 }, (_, i) => ({
+    id: i,
+    emoji: bits[i % bits.length],
+    x: (Math.random() - 0.5) * 160,
+    y: -60 - Math.random() * 60,
+    rot: (Math.random() - 0.5) * 90,
+    delay: Math.random() * 0.1,
+  }));
+  return (
+    <div style={{ position: "absolute", inset: 0, pointerEvents: "none", overflow: "visible" }}>
+      {pieces.map((p) => (
+        <span
+          key={`${burstKey}-${p.id}`}
+          style={{
+            position: "absolute",
+            left: "50%",
+            top: "50%",
+            fontSize: 16,
+            color: C.cyan,
+            textShadow: `0 0 6px ${C.cyan}`,
+            animation: `poof 0.9s ease-out ${p.delay}s forwards`,
+            "--tx": `${p.x}px`,
+            "--ty": `${p.y}px`,
+            "--rot": `${p.rot}deg`,
+          }}
+        >
+          {p.emoji}
+        </span>
+      ))}
+    </div>
+  );
+}
+
+function FullFlash({ flash }) {
+  if (!flash) return null;
+  return (
+    <div
+      key={flash.key}
+      style={{
+        position: "fixed",
+        inset: 0,
+        zIndex: 999,
+        pointerEvents: "none",
+        display: "flex",
+        alignItems: "center",
+        justifyContent: "center",
+        animation: "flashBg 0.6s ease-out forwards",
+        background: flash.color,
+      }}
+    >
+      <span
+        className="pixel"
+        style={{ fontSize: 20, color: C.dark, animation: "flashText 0.6s ease-out forwards", textAlign: "center", lineHeight: 1.6 }}
+      >
+        {flash.label}
+      </span>
+    </div>
+  );
+}
+
+function GSD() {
+  const [tasks, setTasks] = useState([]);
+  const [loaded, setLoaded] = useState(false);
+  const [newTaskText, setNewTaskText] = useState("");
+  const [activeId, setActiveId] = useState(null);
+  const [expanded, setExpanded] = useState({});
+  const [subInput, setSubInput] = useState({});
+
+  const [totalSeconds, setTotalSeconds] = useState(25 * 60);
+  const [remaining, setRemaining] = useState(25 * 60);
+  const [running, setRunning] = useState(false);
+  const [finished, setFinished] = useState(false);
+  const [now, setNow] = useState(new Date());
+  const [celebrateLine, setCelebrateLine] = useState("");
+
+  const [showInterruptPicker, setShowInterruptPicker] = useState(false);
+  const [interruptBanner, setInterruptBanner] = useState(null);
+  const [parkedItems, setParkedItems] = useState([]);
+  const [parkText, setParkText] = useState("");
+  const [notes, setNotes] = useState([]);
+  const [noteText, setNoteText] = useState("");
+  const [confettiKey, setConfettiKey] = useState(0);
+  const [streak, setStreak] = useState(0);
+  const [flash, setFlash] = useState(null);
+  const [customOpen, setCustomOpen] = useState(false);
+  const [customValue, setCustomValue] = useState("");
+  const [editingTaskId, setEditingTaskId] = useState(null);
+  const [editTitleValue, setEditTitleValue] = useState("");
+  const [editingEstimateId, setEditingEstimateId] = useState(null);
+  const [editEstimateValue, setEditEstimateValue] = useState("");
+  const [bulkOpen, setBulkOpen] = useState(false);
+  const [bulkText, setBulkText] = useState("");
+  const [lastSaved, setLastSaved] = useState(null);
+  const [saveError, setSaveError] = useState(null);
+
+  const intervalRef = useRef(null);
+  const saveTimeout = useRef(null);
+  const flashTimeout = useRef(null);
+  const latestState = useRef({ tasks: [], activeId: null, parkedItems: [], notes: [], streak: 0 });
+
+  useEffect(() => {
+    const t = setInterval(() => setNow(new Date()), 1000);
+    return () => clearInterval(t);
+  }, []);
+
+  useEffect(() => {
+    (async () => {
+      try {
+        const res = await window.storage.get("gsd-data", false);
+        if (res && res.value) {
+          const parsed = JSON.parse(res.value);
+          setTasks(parsed.tasks || []);
+          setActiveId(parsed.activeId || null);
+          setParkedItems(parsed.parkedItems || []);
+          setNotes(parsed.notes || []);
+          setStreak(parsed.streak || 0);
+        }
+      } catch (e) {
+        // first run
+      } finally {
+        setLoaded(true);
+      }
+    })();
+  }, []);
+
+  useEffect(() => {
+    latestState.current = { tasks, activeId, parkedItems, notes, streak };
+  }, [tasks, activeId, parkedItems, notes, streak]);
+
+  useEffect(() => {
+    if (!loaded) return;
+    (async () => {
+      try {
+        await window.storage.set(
+          "gsd-data",
+          JSON.stringify({ tasks, activeId, parkedItems, notes, streak }),
+          false
+        );
+        setLastSaved(new Date());
+        setSaveError(null);
+      } catch (e) {
+        console.error("save failed", e);
+        setSaveError("Couldn't save just now — check your connection");
+      }
+    })();
+  }, [tasks, activeId, parkedItems, notes, streak, loaded]);
+
+  useEffect(() => {
+    const flush = () => {
+      if (!loaded) return;
+      try {
+        window.storage.set("gsd-data", JSON.stringify(latestState.current), false);
+      } catch (e) {
+        console.error("flush save failed", e);
+      }
+    };
+    const onVisibility = () => {
+      if (document.visibilityState === "hidden") flush();
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+    window.addEventListener("pagehide", flush);
+    window.addEventListener("beforeunload", flush);
+    return () => {
+      document.removeEventListener("visibilitychange", onVisibility);
+      window.removeEventListener("pagehide", flush);
+      window.removeEventListener("beforeunload", flush);
+    };
+  }, [loaded]);
+
+  useEffect(() => {
+    if (running) {
+      intervalRef.current = setInterval(() => {
+        setRemaining((r) => {
+          if (r <= 1) {
+            clearInterval(intervalRef.current);
+            setRunning(false);
+            setFinished(true);
+            setStreak((s) => s + 1);
+            fireCelebration();
+            fireFlash(C.cyan, "SESSION DONE");
+            return 0;
+          }
+          return r - 1;
+        });
+      }, 1000);
+    } else if (intervalRef.current) {
+      clearInterval(intervalRef.current);
+    }
+    return () => clearInterval(intervalRef.current);
+  }, [running]);
+
+  const fireCelebration = () => {
+    setCelebrateLine(CELEBRATIONS[Math.floor(Math.random() * CELEBRATIONS.length)]);
+    setConfettiKey((k) => k + 1);
+  };
+
+  const fireFlash = (color, label) => {
+    if (flashTimeout.current) clearTimeout(flashTimeout.current);
+    setFlash({ key: Date.now(), color, label });
+    flashTimeout.current = setTimeout(() => setFlash(null), 600);
+  };
+
+  const setPreset = useCallback((minutes) => {
+    setRunning(false);
+    setFinished(false);
+    setTotalSeconds(minutes * 60);
+    setRemaining(minutes * 60);
+  }, []);
+
+  const selectTask = (id) => {
+    setActiveId(id);
+    const t = tasks.find((x) => x.id === id);
+    const minutes = (t && (t.timerMinutes || t.estimatedMinutes)) || 25;
+    setPreset(minutes);
+  };
+
+  const setTaskDuration = (minutes) => {
+    if (activeId) {
+      setTasks((prev) => prev.map((t) => (t.id === activeId ? { ...t, timerMinutes: minutes } : t)));
+    }
+    setPreset(minutes);
+  };
+
+  const applyCustom = () => {
+    const n = parseInt(customValue, 10);
+    if (!n || n <= 0) return;
+    const clamped = Math.min(n, 480);
+    setTaskDuration(clamped);
+    setCustomOpen(false);
+    setCustomValue("");
+  };
+
+  const toggleRun = () => {
+    if (finished) {
+      setFinished(false);
+      setRemaining(totalSeconds);
+      setRunning(true);
+      return;
+    }
+    setRunning((r) => !r);
+  };
+
+  const resetTimer = () => {
+    setRunning(false);
+    setFinished(false);
+    setRemaining(totalSeconds);
+  };
+
+  const addTask = () => {
+    const text = newTaskText.trim();
+    if (!text) return;
+    const t = { id: uid(), title: text, subtasks: [], done: false };
+    setTasks((prev) => [...prev, t]);
+    setNewTaskText("");
+    if (!activeId) setActiveId(t.id);
+  };
+
+  const removeTask = (id) => {
+    setTasks((prev) => prev.filter((t) => t.id !== id));
+    if (activeId === id) setActiveId(null);
+  };
+
+  const toggleTaskDone = (id) => {
+    setTasks((prev) =>
+      prev.map((t) => {
+        if (t.id !== id) return t;
+        const nowDone = !t.done;
+        if (nowDone) {
+          fireCelebration();
+          fireFlash(C.magenta, "TASK CRUSHED");
+        }
+        return { ...t, done: nowDone };
+      })
+    );
+  };
+
+  const addSubtask = (taskId) => {
+    const text = (subInput[taskId] || "").trim();
+    if (!text) return;
+    setTasks((prev) =>
+      prev.map((t) =>
+        t.id === taskId ? { ...t, subtasks: [...t.subtasks, { id: uid(), text, done: false }] } : t
+      )
+    );
+    setSubInput((s) => ({ ...s, [taskId]: "" }));
+  };
+
+  const toggleSubtask = (taskId, subId) => {
+    setTasks((prev) =>
+      prev.map((t) =>
+        t.id === taskId
+          ? { ...t, subtasks: t.subtasks.map((s) => (s.id === subId ? { ...s, done: !s.done } : s)) }
+          : t
+      )
+    );
+  };
+
+  const removeSubtask = (taskId, subId) => {
+    setTasks((prev) =>
+      prev.map((t) => (t.id === taskId ? { ...t, subtasks: t.subtasks.filter((s) => s.id !== subId) } : t))
+    );
+  };
+
+  const startEditTitle = (t) => {
+    setEditingTaskId(t.id);
+    setEditTitleValue(t.title);
+  };
+  const saveEditTitle = () => {
+    const text = editTitleValue.trim();
+    if (text) setTasks((prev) => prev.map((t) => (t.id === editingTaskId ? { ...t, title: text } : t)));
+    setEditingTaskId(null);
+    setEditTitleValue("");
+  };
+  const cancelEditTitle = () => {
+    setEditingTaskId(null);
+    setEditTitleValue("");
+  };
+
+  const startEditEstimate = (t) => {
+    setEditingEstimateId(t.id);
+    setEditEstimateValue(t.estimatedMinutes ? String(t.estimatedMinutes) : "");
+  };
+  const saveEditEstimate = () => {
+    const n = parseInt(editEstimateValue, 10);
+    setTasks((prev) =>
+      prev.map((t) => {
+        if (t.id !== editingEstimateId) return t;
+        if (!n || n <= 0) {
+          const { estimatedMinutes, estimateNote, ...rest } = t;
+          return rest;
+        }
+        return { ...t, estimatedMinutes: Math.min(n, 480), estimateNote: "Set manually" };
+      })
+    );
+    setEditingEstimateId(null);
+    setEditEstimateValue("");
+  };
+  const cancelEditEstimate = () => {
+    setEditingEstimateId(null);
+    setEditEstimateValue("");
+  };
+
+  const addBulk = () => {
+    const lines = bulkText.split("\n").map((l) => l.trim()).filter(Boolean);
+    const newTasks = [];
+    let current = null;
+    for (const line of lines) {
+      const bulletMatch = /^([■□▪▶►\-\*•])\s*/.exec(line);
+      if (bulletMatch) {
+        const content = line.slice(bulletMatch[0].length).trim();
+        if (!content) continue;
+        if (!current) {
+          current = { id: uid(), title: content, subtasks: [], done: false };
+          newTasks.push(current);
+        } else {
+          current.subtasks.push({ id: uid(), text: content, done: false });
+        }
+      } else {
+        current = { id: uid(), title: line, subtasks: [], done: false };
+        newTasks.push(current);
+      }
+    }
+    if (newTasks.length) setTasks((prev) => [...prev, ...newTasks]);
+    setBulkOpen(false);
+    setBulkText("");
+  };
+
+  const pauseForInterruption = (reason) => {
+    setRunning(false);
+    setInterruptBanner({ reason, at: new Date() });
+    setShowInterruptPicker(false);
+  };
+  const resumeFromInterruption = () => {
+    setInterruptBanner(null);
+    setRunning(true);
+  };
+
+  const addParked = () => {
+    const text = parkText.trim();
+    if (!text) return;
+    setParkedItems((prev) => [{ id: uid(), text }, ...prev]);
+    setParkText("");
+  };
+  const removeParked = (id) => setParkedItems((prev) => prev.filter((p) => p.id !== id));
+  const promoteParked = (id) => {
+    const item = parkedItems.find((p) => p.id === id);
+    if (!item) return;
+    setTasks((prev) => [...prev, { id: uid(), title: item.text, subtasks: [], done: false }]);
+    setParkedItems((prev) => prev.filter((p) => p.id !== id));
+  };
+
+  const addNote = () => {
+    const text = noteText.trim();
+    if (!text) return;
+    setNotes((prev) => [{ id: uid(), text }, ...prev]);
+    setNoteText("");
+  };
+  const removeNote = (id) => setNotes((prev) => prev.filter((n) => n.id !== id));
+
+  const activeTask = tasks.find((t) => t.id === activeId) || null;
+  const fillFraction = totalSeconds > 0 ? remaining / totalSeconds : 0;
+  const pctDone = Math.round((1 - fillFraction) * 100);
+  const barColor = finished || fillFraction < 0.15 ? C.magenta : fillFraction < 0.4 ? C.amber : C.cyan;
+
+  if (!loaded) {
+    return (
+      <div style={{ minHeight: "100vh", background: C.bg, display: "flex", alignItems: "center", justifyContent: "center" }}>
+        <style>{`@import url('https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@600&display=swap');`}</style>
+        <span style={{ fontFamily: "'IBM Plex Mono', monospace", fontSize: 14, color: C.dim, letterSpacing: "0.05em" }}>
+          LOADING YOUR STUFF...
+        </span>
+      </div>
+    );
+  }
+
+  return (
+    <div style={{ minHeight: "100vh", background: C.bg, color: C.ink, fontFamily: "'IBM Plex Mono', monospace", position: "relative" }}>
+      <style>{`
+        @import url('https://fonts.googleapis.com/css2?family=Press+Start+2P&family=IBM+Plex+Mono:wght@400;500;600;700&display=swap');
+        * { box-sizing: border-box; }
+        ::selection { background: ${C.cyan}; color: ${C.dark}; }
+        .pixel { font-family: 'Press Start 2P', monospace; }
+        button { cursor: pointer; font-family: inherit; }
+        .btn { transition: transform 0.08s ease, box-shadow 0.12s ease; }
+        .btn:active { transform: scale(0.94); }
+        input:focus, textarea:focus { outline: none; }
+        .wiggle:hover { animation: wiggle 0.4s ease; }
+        @keyframes wiggle {
+          0%, 100% { transform: rotate(0deg); }
+          25% { transform: rotate(-3deg); }
+          75% { transform: rotate(3deg); }
+        }
+        @keyframes poof {
+          0% { transform: translate(-50%, -50%) rotate(0deg) scale(0.6); opacity: 1; }
+          100% { transform: translate(calc(-50% + var(--tx)), calc(-50% + var(--ty))) rotate(var(--rot)) scale(1.1); opacity: 0; }
+        }
+        @keyframes popIn {
+          0% { transform: scale(0.7); opacity: 0; }
+          60% { transform: scale(1.05); opacity: 1; }
+          100% { transform: scale(1); }
+        }
+        .popIn { animation: popIn 0.3s ease; }
+        @keyframes flashBg { 0% { opacity: 0; } 15% { opacity: 0.95; } 100% { opacity: 0; } }
+        @keyframes flashText {
+          0% { transform: scale(0.6); opacity: 0; }
+          20% { transform: scale(1.08); opacity: 1; }
+          40% { transform: scale(1); opacity: 1; }
+          100% { transform: scale(1); opacity: 0; }
+        }
+        .scrollbar::-webkit-scrollbar { width: 6px; }
+        .scrollbar::-webkit-scrollbar-thumb { background: ${C.line}; border-radius: 3px; }
+        @media (prefers-reduced-motion: reduce) {
+          * { animation: none !important; transition: none !important; }
+        }
+      `}</style>
+
+      {/* scanline texture overlay */}
+      <div
+        style={{
+          position: "fixed",
+          inset: 0,
+          pointerEvents: "none",
+          zIndex: 50,
+          background: "repeating-linear-gradient(0deg, rgba(255,255,255,0.025) 0px, rgba(255,255,255,0.025) 1px, transparent 1px, transparent 3px)",
+        }}
+      />
+      <div
+        style={{
+          position: "fixed",
+          inset: 0,
+          pointerEvents: "none",
+          zIndex: 49,
+          background: "radial-gradient(ellipse at top, rgba(77,255,234,0.06), transparent 60%)",
+        }}
+      />
+
+      <FullFlash flash={flash} />
+
+      {/* top bar */}
+      <div className="flex items-center justify-between px-5 py-4" style={{ borderBottom: `1.5px solid ${C.line}`, background: C.panel, position: "relative", zIndex: 1 }}>
+        <Logo />
+        <div className="flex items-center gap-3">
+          {streak > 0 && (
+            <span className="flex items-center gap-1" style={{ fontSize: 13, fontWeight: 700, color: C.amber, textShadow: `0 0 6px ${C.amber}66` }}>
+              <Zap size={14} fill={C.amber} color={C.amber} strokeWidth={1.5} />
+              {streak}
+            </span>
+          )}
+          <span style={{ fontSize: 13, color: C.ink, fontWeight: 600 }}>{fmtClock(now)}</span>
+        </div>
+      </div>
+
+      <div className="max-w-2xl mx-auto px-5 py-6" style={{ position: "relative", zIndex: 1 }}>
+        {/* remember board */}
+        <div style={glowCard(C.magenta, { padding: 14, marginBottom: 18 })}>
+          <div className="flex items-center gap-2" style={{ marginBottom: 10 }}>
+            <StickyNote size={14} color={C.magenta} strokeWidth={2.5} />
+            <span style={{ fontSize: 12, color: C.magenta, fontWeight: 700, letterSpacing: "0.06em" }}>REMEMBER THIS</span>
+          </div>
+          <div className="flex gap-2">
+            <input
+              value={noteText}
+              onChange={(e) => setNoteText(e.target.value)}
+              onKeyDown={(e) => e.key === "Enter" && addNote()}
+              placeholder="A date, a number, an idea..."
+              style={{
+                flex: 1,
+                background: C.bg,
+                border: `1.5px solid ${C.line}`,
+                borderRadius: 8,
+                padding: "9px 12px",
+                color: C.ink,
+                fontSize: 13,
+                fontWeight: 500,
+              }}
+            />
+            <button
+              onClick={addNote}
+              className="btn"
+              style={{ background: C.magenta, border: "none", borderRadius: 8, padding: "0 14px", color: C.dark, fontWeight: 700 }}
+            >
+              <Plus size={16} />
+            </button>
+          </div>
+          {notes.length > 0 && (
+            <div className="flex flex-col gap-2 mt-3">
+              {notes.map((n) => (
+                <div key={n.id} className="flex items-center gap-2 popIn" style={{ background: C.panelAlt, border: `1px solid ${C.line}`, borderRadius: 8, padding: "7px 11px" }}>
+                  <span style={{ flex: 1, fontSize: 13, fontWeight: 500 }}>{n.text}</span>
+                  <button onClick={() => removeNote(n.id)} style={{ background: "transparent", border: "none", color: C.dim }}>
+                    <X size={14} />
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+
+        {/* timer card */}
+        <div style={{ ...glowCard(C.amber, { padding: 20 }), position: "relative", overflow: "visible" }}>
+          <Confetti burstKey={confettiKey} />
+          <div className="flex items-center justify-between mb-2">
+            <span style={{ fontSize: 11, color: C.dim, fontWeight: 700, letterSpacing: "0.06em" }}>
+              {activeTask ? "WORKING ON" : "PICK A TASK BELOW"}
+            </span>
+            {activeTask && <span style={{ color: C.cyan, fontSize: 12, fontWeight: 700 }}>{pctDone}%</span>}
+          </div>
+
+          <h2 style={{ fontSize: 17, fontWeight: 700, marginBottom: 8, minHeight: 22 }}>
+            {activeTask ? activeTask.title : "Choose something to focus on"}
+          </h2>
+
+          {activeTask && activeTask.estimatedMinutes && totalSeconds !== activeTask.estimatedMinutes * 60 && (
+            <button
+              onClick={() => setTaskDuration(activeTask.estimatedMinutes)}
+              className="btn"
+              style={{
+                background: "transparent",
+                border: `1px solid ${C.cyan}`,
+                borderRadius: 7,
+                padding: "5px 10px",
+                fontSize: 11,
+                fontWeight: 700,
+                color: C.cyan,
+                display: "flex",
+                alignItems: "center",
+                gap: 5,
+                marginBottom: 14,
+              }}
+            >
+              <Clock size={12} />
+              USE {activeTask.estimatedMinutes}M SET FOR THIS TASK
+            </button>
+          )}
+
+          <div className="flex items-center gap-5">
+            <div
+              style={{
+                width: 26,
+                height: 118,
+                borderRadius: 4,
+                background: C.bg,
+                position: "relative",
+                overflow: "hidden",
+                flexShrink: 0,
+                border: `1.5px solid ${C.line}`,
+              }}
+            >
+              <div
+                style={{
+                  position: "absolute",
+                  bottom: 0,
+                  left: 0,
+                  right: 0,
+                  height: `${fillFraction * 100}%`,
+                  background: barColor,
+                  boxShadow: `0 0 10px ${barColor}`,
+                  transition: "height 1s linear, background 0.6s ease",
+                }}
+              />
+            </div>
+
+            <div className="flex-1">
+              <div style={{ fontSize: 40, fontWeight: 700, lineHeight: 1, color: C.amber, textShadow: `0 0 12px ${C.amber}55` }}>
+                {finished ? (
+                  <span className="pixel" style={{ fontSize: 15 }}>{celebrateLine || "DONE!"}</span>
+                ) : (
+                  fmtMMSS(remaining)
+                )}
+              </div>
+
+              {interruptBanner ? (
+                <div className="flex items-center justify-between mt-2 popIn" style={{ background: C.panelAlt, border: `1.5px solid ${C.magenta}`, borderRadius: 8, padding: "7px 10px" }}>
+                  <span style={{ fontSize: 11, fontWeight: 600 }}>
+                    PAUSED FOR {interruptBanner.reason.toUpperCase()} AT {fmtClock(interruptBanner.at)}
+                  </span>
+                  <button
+                    onClick={resumeFromInterruption}
+                    className="btn"
+                    style={{ background: C.cyan, color: C.dark, border: "none", borderRadius: 6, padding: "5px 10px", fontSize: 11, fontWeight: 700, display: "flex", alignItems: "center", gap: 4 }}
+                  >
+                    BACK TO IT <ArrowRight size={12} />
+                  </button>
+                </div>
+              ) : (
+                <div style={{ color: C.dim, fontSize: 12, marginTop: 4, fontWeight: 600 }}>
+                  {finished ? "Start again or pick the next task." : running ? "RUNNING — you've got this" : "PAUSED"}
+                </div>
+              )}
+
+              {showInterruptPicker && !interruptBanner && (
+                <div className="flex flex-wrap gap-2 mt-3">
+                  {INTERRUPT_REASONS.map((r) => (
+                    <button
+                      key={r}
+                      onClick={() => pauseForInterruption(r)}
+                      className="btn"
+                      style={{ background: C.bg, border: `1px solid ${C.line}`, borderRadius: 7, padding: "5px 10px", fontSize: 11, fontWeight: 600, color: C.ink }}
+                    >
+                      {r}
+                    </button>
+                  ))}
+                </div>
+              )}
+
+              <div className="flex gap-2 mt-4 items-center">
+                <button
+                  onClick={toggleRun}
+                  className="btn"
+                  style={{ background: C.cyan, color: C.dark, border: "none", borderRadius: 8, padding: "9px 18px", fontWeight: 700, display: "flex", alignItems: "center", gap: 6, boxShadow: `0 0 14px ${C.cyan}55` }}
+                >
+                  {running ? <Pause size={16} /> : <Play size={16} />}
+                  {finished ? "Restart" : running ? "Pause" : "Start"}
+                </button>
+                <button
+                  onClick={resetTimer}
+                  className="btn"
+                  style={{ background: "transparent", color: C.ink, border: `1.5px solid ${C.line}`, borderRadius: 8, padding: "9px 12px", display: "flex", alignItems: "center" }}
+                >
+                  <RotateCcw size={16} />
+                </button>
+                {!interruptBanner && (
+                  <button
+                    onClick={() => setShowInterruptPicker((v) => !v)}
+                    className="btn wiggle"
+                    style={{ background: C.magenta, color: "#fff", border: "none", borderRadius: 8, padding: "9px 12px", display: "flex", alignItems: "center", gap: 6, fontSize: 12, fontWeight: 700, boxShadow: `0 0 14px ${C.magenta}55`, marginLeft: "auto" }}
+                  >
+                    <LifeBuoy size={14} />
+                    Curveball
+                  </button>
+                )}
+              </div>
+            </div>
+          </div>
+
+          <div className="flex gap-2 mt-5">
+            {PRESETS.map((p) => {
+              const active = totalSeconds === p.minutes * 60 && !customOpen;
+              return (
+                <button
+                  key={p.label}
+                  onClick={() => {
+                    setCustomOpen(false);
+                    setTaskDuration(p.minutes);
+                  }}
+                  className="btn"
+                  style={{
+                    flex: 1,
+                    background: active ? C.cyan : "transparent",
+                    border: `1.5px solid ${active ? C.cyan : C.line}`,
+                    borderRadius: 8,
+                    padding: "8px 6px",
+                    color: active ? C.dark : C.ink,
+                    fontSize: 12,
+                    fontWeight: 700,
+                  }}
+                >
+                  {p.label.toUpperCase()} · {p.minutes}M
+                </button>
+              );
+            })}
+            <button
+              onClick={() => setCustomOpen((v) => !v)}
+              className="btn"
+              style={{
+                flex: 1,
+                background: customOpen ? C.cyan : "transparent",
+                border: `1.5px solid ${customOpen ? C.cyan : C.line}`,
+                borderRadius: 8,
+                padding: "8px 6px",
+                color: customOpen ? C.dark : C.ink,
+                fontSize: 12,
+                fontWeight: 700,
+              }}
+            >
+              CUSTOM
+            </button>
+          </div>
+
+          {customOpen && (
+            <div className="flex gap-2 mt-3 popIn">
+              <input
+                type="number"
+                min="1"
+                max="480"
+                autoFocus
+                value={customValue}
+                onChange={(e) => setCustomValue(e.target.value)}
+                onKeyDown={(e) => e.key === "Enter" && applyCustom()}
+                placeholder="Minutes"
+                style={{ flex: 1, background: C.bg, border: `1.5px solid ${C.line}`, borderRadius: 8, padding: "8px 12px", color: C.ink, fontSize: 13, fontWeight: 600 }}
+              />
+              <button
+                onClick={applyCustom}
+                className="btn"
+                style={{ background: C.amber, border: "none", borderRadius: 8, padding: "0 16px", color: C.dark, fontWeight: 700 }}
+              >
+                Set
+              </button>
+            </div>
+          )}
+        </div>
+
+        {/* quick add task */}
+        <div className="flex gap-2 mt-6">
+          <input
+            value={newTaskText}
+            onChange={(e) => setNewTaskText(e.target.value)}
+            onKeyDown={(e) => e.key === "Enter" && addTask()}
+            placeholder="Add a task — keep it short"
+            style={{ flex: 1, background: C.panel, border: `1.5px solid ${C.line}`, borderRadius: 8, padding: "11px 14px", color: C.ink, fontSize: 13, fontWeight: 500 }}
+          />
+          <button
+            onClick={addTask}
+            className="btn"
+            style={{ background: C.cyan, color: C.dark, border: "none", borderRadius: 8, padding: "0 18px", display: "flex", alignItems: "center", boxShadow: `0 0 14px ${C.cyan}44` }}
+          >
+            <Plus size={18} />
+          </button>
+          <button
+            onClick={() => setBulkOpen((v) => !v)}
+            className="btn"
+            title="Paste a whole list at once"
+            style={{ background: bulkOpen ? C.line : "transparent", color: C.ink, border: `1.5px solid ${C.line}`, borderRadius: 8, padding: "0 14px", display: "flex", alignItems: "center" }}
+          >
+            <ClipboardList size={16} />
+          </button>
+        </div>
+
+        {bulkOpen && (
+          <div style={glowCard(C.cyan, { padding: 14, marginTop: 12 })} className="popIn">
+            <div style={{ fontSize: 12, color: C.dim, marginBottom: 8, fontWeight: 700, letterSpacing: "0.04em" }}>PASTE A WHOLE CHECKLIST</div>
+            <div style={{ fontSize: 11, color: C.dim, fontWeight: 500, marginBottom: 8 }}>
+              One line per task. Lines starting with ■ / - / • become steps under the task above them.
+            </div>
+            <textarea
+              value={bulkText}
+              onChange={(e) => setBulkText(e.target.value)}
+              placeholder={"Kitchen\n■ Empty the trash\n■ Clean up the kitchen\n\nDinner\n■ Make dinner"}
+              rows={6}
+              style={{ width: "100%", background: C.bg, border: `1.5px solid ${C.line}`, borderRadius: 8, padding: "10px 12px", color: C.ink, fontSize: 12, fontWeight: 500, resize: "vertical" }}
+            />
+            <div className="flex gap-2 mt-3">
+              <button onClick={addBulk} className="btn" style={{ background: C.cyan, color: C.dark, border: "none", borderRadius: 8, padding: "8px 16px", fontWeight: 700 }}>
+                Add all
+              </button>
+              <button
+                onClick={() => { setBulkOpen(false); setBulkText(""); }}
+                className="btn"
+                style={{ background: "transparent", border: `1.5px solid ${C.line}`, borderRadius: 8, padding: "8px 16px", fontWeight: 600, color: C.ink }}
+              >
+                Cancel
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* parking lot */}
+        <div style={glowCard(C.cyan, { padding: 14, marginTop: 18 })}>
+          <div style={{ fontSize: 12, color: C.cyan, fontWeight: 700, letterSpacing: "0.06em", marginBottom: 8 }}>PARK IT FOR LATER</div>
+          <div className="flex gap-2">
+            <input
+              value={parkText}
+              onChange={(e) => setParkText(e.target.value)}
+              onKeyDown={(e) => e.key === "Enter" && addParked()}
+              placeholder="e.g. reply to Dana, check the mail"
+              style={{ flex: 1, background: C.bg, border: `1.5px solid ${C.line}`, borderRadius: 8, padding: "8px 11px", color: C.ink, fontSize: 12, fontWeight: 500 }}
+            />
+            <button onClick={addParked} className="btn" style={{ background: C.cyan, border: "none", borderRadius: 8, padding: "0 13px", color: C.dark, fontWeight: 700 }}>
+              <Plus size={15} />
+            </button>
+          </div>
+          {parkedItems.length > 0 && (
+            <div className="flex flex-col gap-2 mt-3">
+              {parkedItems.map((p) => (
+                <div key={p.id} className="flex items-center gap-2 popIn">
+                  <span style={{ flex: 1, fontSize: 12, fontWeight: 500 }}>{p.text}</span>
+                  <button
+                    onClick={() => promoteParked(p.id)}
+                    className="btn"
+                    style={{ background: "transparent", border: `1px solid ${C.line}`, borderRadius: 7, padding: "3px 9px", color: C.ink, fontSize: 10, fontWeight: 700, display: "flex", alignItems: "center", gap: 4 }}
+                  >
+                    MAKE IT A TASK <ArrowRight size={10} />
+                  </button>
+                  <button onClick={() => removeParked(p.id)} style={{ background: "transparent", border: "none", color: C.dim }}>
+                    <X size={14} />
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+
+        {/* task list */}
+        <div className="mt-5 flex flex-col gap-3 scrollbar">
+          {tasks.length === 0 && (
+            <div style={{ color: C.dim, fontSize: 13, textAlign: "center", padding: "24px 0", fontWeight: 600 }}>
+              Nothing on the list yet. Add one task above — just one.
+            </div>
+          )}
+
+          {tasks.map((t) => {
+            const isOpen = !!expanded[t.id];
+            const doneCount = t.subtasks.filter((s) => s.done).length;
+            const isActive = t.id === activeId;
+            return (
+              <div
+                key={t.id}
+                style={{
+                  background: C.panel,
+                  border: `1.5px solid ${isActive ? C.amber : C.line}`,
+                  borderRadius: 10,
+                  padding: "11px 13px",
+                  boxShadow: isActive ? `0 0 14px ${C.amber}33` : "none",
+                }}
+              >
+                <div className="flex items-center gap-2">
+                  <button
+                    onClick={() => toggleTaskDone(t.id)}
+                    className="btn"
+                    style={{
+                      width: 20,
+                      height: 20,
+                      borderRadius: 5,
+                      border: `1.5px solid ${t.done ? C.cyan : C.line}`,
+                      background: t.done ? C.cyan : "transparent",
+                      display: "flex",
+                      alignItems: "center",
+                      justifyContent: "center",
+                      flexShrink: 0,
+                    }}
+                  >
+                    {t.done && <Check size={13} color={C.dark} strokeWidth={3} />}
+                  </button>
+
+                  <button
+                    onClick={() => setExpanded((e) => ({ ...e, [t.id]: !isOpen }))}
+                    style={{ background: "transparent", border: "none", color: C.dim, display: "flex" }}
+                  >
+                    {isOpen ? <ChevronDown size={16} /> : <ChevronRight size={16} />}
+                  </button>
+
+                  {editingTaskId === t.id ? (
+                    <>
+                      <input
+                        autoFocus
+                        value={editTitleValue}
+                        onChange={(e) => setEditTitleValue(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter") saveEditTitle();
+                          if (e.key === "Escape") cancelEditTitle();
+                        }}
+                        style={{ flex: 1, background: C.bg, border: `1.5px solid ${C.line}`, borderRadius: 7, padding: "5px 8px", color: C.ink, fontSize: 13, fontWeight: 600 }}
+                      />
+                      <button onClick={saveEditTitle} className="btn" style={{ background: C.cyan, border: "none", borderRadius: 6, padding: 4, display: "flex" }}>
+                        <Check size={13} color={C.dark} strokeWidth={3} />
+                      </button>
+                      <button onClick={cancelEditTitle} style={{ background: "transparent", border: "none", color: C.dim, display: "flex" }}>
+                        <X size={15} />
+                      </button>
+                    </>
+                  ) : (
+                    <>
+                      <button
+                        onClick={() => selectTask(t.id)}
+                        style={{
+                          flex: 1,
+                          textAlign: "left",
+                          background: "transparent",
+                          border: "none",
+                          color: t.done ? C.dim : C.ink,
+                          textDecoration: t.done ? "line-through" : "none",
+                          fontSize: 13,
+                          fontWeight: 600,
+                        }}
+                      >
+                        {t.title}
+                      </button>
+                      <button onClick={() => startEditTitle(t)} style={{ background: "transparent", border: "none", color: C.dim, display: "flex" }}>
+                        <Pencil size={12} />
+                      </button>
+                    </>
+                  )}
+
+                  {t.subtasks.length > 0 && (
+                    <span style={{ color: C.dim, fontSize: 11, fontWeight: 700 }}>
+                      {doneCount}/{t.subtasks.length}
+                    </span>
+                  )}
+
+                  {editingEstimateId === t.id ? (
+                    <div className="flex items-center gap-1">
+                      <input
+                        autoFocus
+                        type="number"
+                        min="1"
+                        max="480"
+                        value={editEstimateValue}
+                        onChange={(e) => setEditEstimateValue(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter") saveEditEstimate();
+                          if (e.key === "Escape") cancelEditEstimate();
+                        }}
+                        placeholder="min"
+                        style={{ width: 48, background: C.bg, border: `1.5px solid ${C.line}`, borderRadius: 6, padding: "3px 5px", color: C.ink, fontSize: 11, fontWeight: 600 }}
+                      />
+                      <button onClick={saveEditEstimate} className="btn" style={{ background: C.cyan, border: "none", borderRadius: 5, padding: 3, display: "flex" }}>
+                        <Check size={10} color={C.dark} strokeWidth={3} />
+                      </button>
+                    </div>
+                  ) : t.estimatedMinutes ? (
+                    <button
+                      onClick={() => startEditEstimate(t)}
+                      title={t.estimateNote || "Tap to edit"}
+                      style={{ background: "transparent", border: `1px solid ${C.line}`, borderRadius: 6, padding: "2px 6px", fontSize: 10, fontWeight: 700, color: C.amber }}
+                    >
+                      ~{t.estimatedMinutes}M
+                    </button>
+                  ) : (
+                    <button
+                      onClick={() => startEditEstimate(t)}
+                      className="btn"
+                      title="Set how long this takes"
+                      style={{ background: "transparent", border: `1px solid ${C.line}`, borderRadius: 6, padding: "3px 6px", color: C.ink, display: "flex", alignItems: "center" }}
+                    >
+                      <Clock size={12} />
+                    </button>
+                  )}
+
+                  <button onClick={() => removeTask(t.id)} style={{ background: "transparent", border: "none", color: C.dim, display: "flex" }}>
+                    <Trash2 size={15} />
+                  </button>
+                </div>
+
+                {isOpen && (
+                  <div className="mt-3 ml-7 flex flex-col gap-2">
+                    {t.subtasks.map((s) => (
+                      <div key={s.id} className="flex items-center gap-2">
+                        <button
+                          onClick={() => toggleSubtask(t.id, s.id)}
+                          style={{
+                            width: 16,
+                            height: 16,
+                            borderRadius: 4,
+                            border: `1.5px solid ${s.done ? C.cyan : C.line}`,
+                            background: s.done ? C.cyan : "transparent",
+                            display: "flex",
+                            alignItems: "center",
+                            justifyContent: "center",
+                            flexShrink: 0,
+                          }}
+                        >
+                          {s.done && <Check size={10} color={C.dark} strokeWidth={3} />}
+                        </button>
+                        <span style={{ flex: 1, fontSize: 12, fontWeight: 500, color: s.done ? C.dim : C.ink, textDecoration: s.done ? "line-through" : "none" }}>
+                          {s.text}
+                        </span>
+                        <button onClick={() => removeSubtask(t.id, s.id)} style={{ background: "transparent", border: "none", color: C.dim }}>
+                          <X size={13} />
+                        </button>
+                      </div>
+                    ))}
+                    <div className="flex gap-2 mt-1">
+                      <input
+                        value={subInput[t.id] || ""}
+                        onChange={(e) => setSubInput((s) => ({ ...s, [t.id]: e.target.value }))}
+                        onKeyDown={(e) => e.key === "Enter" && addSubtask(t.id)}
+                        placeholder="Break it into a smaller step"
+                        style={{ flex: 1, background: C.bg, border: `1.5px solid ${C.line}`, borderRadius: 7, padding: "6px 10px", color: C.ink, fontSize: 12, fontWeight: 500 }}
+                      />
+                      <button
+                        onClick={() => addSubtask(t.id)}
+                        className="btn"
+                        style={{ background: "transparent", border: `1.5px solid ${C.line}`, borderRadius: 7, padding: "0 10px", color: C.ink }}
+                      >
+                        <Plus size={14} />
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+            );
+          })}
+        </div>
+
+        {saveError ? (
+          <div
+            style={{
+              textAlign: "center",
+              marginTop: 16,
+              fontSize: 12,
+              color: C.magenta,
+              fontWeight: 700,
+              border: `1px solid ${C.magenta}`,
+              borderRadius: 8,
+              padding: "8px 12px",
+            }}
+          >
+            ⚠ {saveError}
+          </div>
+        ) : lastSaved ? (
+          <div style={{ textAlign: "center", marginTop: 16, fontSize: 11, color: C.dim, fontWeight: 500 }}>
+            ✓ saved {fmtClock(lastSaved)}
+          </div>
+        ) : null}
+      </div>
+    </div>
+  );
+}
+
+const root = ReactDOM.createRoot(document.getElementById("root"));
+root.render(<GSD />);
+</script>
+</body>
+</html>
